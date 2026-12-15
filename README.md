@@ -18,6 +18,18 @@ Each distribution also includes `build-report.json` with the source commit, targ
 
 [GitHub Actions](.github/workflows/verify.yml) runs the same command for both targets and prints the build reports in the job logs.
 
+## DLL loading checks
+
+The Release `/MT` probe starts with its own statically linked CRT. It opens the staged `libz.dll` by absolute path, checks the version, and compares the original data with the result of a compression and decompression round trip.
+
+```powershell
+$distribution = .\scripts\Build-Zlib.ps1 -Target win-x64
+$probe = .\scripts\Build-ZlibDllProbe.ps1 -Target win-x64 -Distribution $distribution
+.\scripts\Test-ZlibDllProbe.ps1 -Target win-x64 -Distribution $distribution -ProbePath $probe -ExpectedRuntime Present
+```
+
+CI checks both targets on the Windows runner and repeats the load in the cached Windows Server Core container. The container check requires the probe to start and report Win32 error `126` while loading the same staged DLL. Both outcomes are recorded as JSON in the workflow logs.
+
 ## Development
 
 The first Windows build passed on x86 and x64 and reported a direct import of `vcruntime140.dll` on both targets. [Initial build and reports](https://github.com/gisinternals/gisinternals-zlib/actions/runs/49550995583)
