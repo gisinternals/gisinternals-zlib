@@ -1,0 +1,32 @@
+name: Verify Windows zlib build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [win-x86, win-x64]
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3 supports SHA-256 repositories
+        with:
+          persist-credentials: false
+
+      - name: Build and test zlib
+        shell: pwsh
+        run: |
+          $outputRoot = Join-Path $env:RUNNER_TEMP 'zlib distributions'
+          $distribution = ./scripts/Build-Zlib.ps1 -Target '${{ matrix.target }}' -OutputRoot $outputRoot
+          Get-Content -LiteralPath (Join-Path $distribution 'build-report.json') -Raw

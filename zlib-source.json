@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "repository": "https://github.com/madler/zlib.git",
+  "tag": "v1.4",
+  "commit": "99623ef7097352da7993ba614161fd6a311e046e",
+  "version": "1.4"
+}
