@@ -27,6 +27,32 @@ jobs:
       - name: Build and test zlib
         shell: pwsh
         run: |
-          $outputRoot = Join-Path $env:RUNNER_TEMP 'zlib distributions'
+          $outputRoot = Join-Path $env:GITHUB_WORKSPACE 'artifacts/zlib verification'
           $distribution = ./scripts/Build-Zlib.ps1 -Target '${{ matrix.target }}' -OutputRoot $outputRoot
           Get-Content -LiteralPath (Join-Path $distribution 'build-report.json') -Raw
+          $probePath = ./scripts/Build-ZlibDllProbe.ps1 -Target '${{ matrix.target }}' `
+            -Distribution $distribution -OutputRoot (Join-Path $outputRoot 'probes')
+          "ZLIB_DISTRIBUTION=$([IO.Path]::GetRelativePath($env:GITHUB_WORKSPACE, $distribution))" >> $env:GITHUB_ENV
+          "ZLIB_DLL_PROBE=$([IO.Path]::GetRelativePath($env:GITHUB_WORKSPACE, $probePath))" >> $env:GITHUB_ENV
+
+      - name: Verify zlib DLL with the shared runtime
+        shell: pwsh
+        run: |
+          ./scripts/Test-ZlibDllProbe.ps1 -Target '${{ matrix.target }}' -Distribution $env:ZLIB_DISTRIBUTION `
+            -ProbePath $env:ZLIB_DLL_PROBE -ExpectedRuntime Present
+
+      - name: Verify zlib DLL without the shared runtime
+        shell: pwsh
+        run: |
+          $image = 'mcr.microsoft.com/windows/servercore:ltsc2022'
+          $mount = "type=bind,source=$env:GITHUB_WORKSPACE,target=C:\zlib-check,readonly"
+          docker image inspect --format 'Server Core {{.Id}} ({{.OsVersion}})' $image
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Could not inspect the cached Windows Server Core image.'
+          }
+          docker run --rm --pull=never --isolation=process --mount $mount $image `
+            powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
+            -File C:\zlib-check\scripts\Test-ZlibDllProbe.ps1 -Target '${{ matrix.target }}' `
+            -Distribution "C:\zlib-check\$env:ZLIB_DISTRIBUTION" `
+            -ProbePath "C:\zlib-check\$env:ZLIB_DLL_PROBE" -ExpectedRuntime Missing
+          exit $LASTEXITCODE
