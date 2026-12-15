@@ -18,4 +18,12 @@ Each distribution also includes `build-report.json` with the source commit, targ
 
 [GitHub Actions](.github/workflows/verify.yml) runs the same command for both targets and prints the build reports in the job logs.
 
+## Development
+
+Project chat is in Hungarian. Documentation and development artifacts are in English, including GitHub issues, CaseThread tickets, pull requests, and commit messages.
+
+The first Windows build passed on x86 and x64 and reported a direct import of `vcruntime140.dll` on both targets. [Initial build and reports](https://github.com/gisinternals/gisinternals-zlib/actions/runs/49550995583)
+
+The next step is to [exercise DLL loading with and without the shared VC14 runtime](https://github.com/gisinternals/gisinternals-zlib/issues/1). Follow or discuss the work in [GitHub Issues](https://github.com/gisinternals/gisinternals-zlib/issues). Maintainers use a [local CaseThread project](eng/ticketing/README.md) for implementation tasks.
+
 The GISInternals recipes are covered by the [MIT license](LICENSE). Upstream zlib retains its [zlib license](https://github.com/madler/zlib/blob/99623ef7097352da7993ba614161fd6a311e046e/LICENSE).
