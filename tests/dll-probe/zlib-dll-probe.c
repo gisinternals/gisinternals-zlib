@@ -19,7 +19,7 @@ typedef const char *(ZEXPORT *VersionFunction)(void);
 typedef int (ZEXPORT *CompressFunction)(Bytef *, uLongf *, const Bytef *, uLong, int);
 typedef int (ZEXPORT *UncompressFunction)(Bytef *, uLongf *, const Bytef *, uLong);
 
-static int report(int exit_code, DWORD win32_error, const char *detail)
+static int report(int exit_code, DWORD win32_error, const char *loaded_version, const char *detail)
 {
     const char *status = "TestFailed";
     if (exit_code == 0) {
@@ -35,8 +35,12 @@ static int report(int exit_code, DWORD win32_error, const char *detail)
     } else {
         printf("%lu", (unsigned long)win32_error);
     }
-    printf(",\"version\":%s,\"roundTrip\":%s,\"detail\":\"%s\"}\n",
-           exit_code == 0 ? "\"" ZLIB_VERSION "\"" : "null",
+    if (loaded_version) {
+        printf(",\"version\":\"%s\"", loaded_version);
+    } else {
+        fputs(",\"version\":null", stdout);
+    }
+    printf(",\"roundTrip\":%s,\"detail\":\"%s\"}\n",
            exit_code == 0 ? "true" : "false", detail);
     return exit_code;
 }
@@ -54,12 +58,13 @@ static int check_round_trip(HMODULE module)
     const CompressFunction compress_data = (CompressFunction)GetProcAddress(module, "compress2");
     const UncompressFunction uncompress_data = (UncompressFunction)GetProcAddress(module, "uncompress");
     if (!version || !compress_data || !uncompress_data) {
-        return report(2, ERROR_PROC_NOT_FOUND, "A required zlib export is missing.");
+        return report(2, ERROR_PROC_NOT_FOUND, NULL, "A required zlib export is missing.");
     }
 
     const char *loaded_version = version();
-    if (!loaded_version || strcmp(loaded_version, ZLIB_VERSION) != 0) {
-        return report(2, ERROR_SUCCESS, "The loaded zlib version does not match the staged headers.");
+    if (!loaded_version || strcmp(loaded_version, ZLIB_VERSION) != 0 ||
+        strspn(loaded_version, "0123456789.") != strlen(loaded_version)) {
+        return report(2, ERROR_SUCCESS, NULL, "The loaded zlib version does not match the staged headers.");
     }
 
     static const Bytef sample[] = "GISInternals zlib DLL round trip";
@@ -70,34 +75,34 @@ static int check_round_trip(HMODULE module)
 
     if (compress_data(compressed, &compressed_size, sample, (uLong)sizeof(sample),
                       Z_DEFAULT_COMPRESSION) != Z_OK) {
-        return report(2, ERROR_SUCCESS, "zlib compression failed.");
+        return report(2, ERROR_SUCCESS, NULL, "zlib compression failed.");
     }
     if (uncompress_data(restored, &restored_size, compressed, compressed_size) != Z_OK
         || restored_size != sizeof(sample) || memcmp(sample, restored, sizeof(sample)) != 0) {
-        return report(2, ERROR_SUCCESS, "zlib decompression did not reproduce the original bytes.");
+        return report(2, ERROR_SUCCESS, NULL, "zlib decompression did not reproduce the original bytes.");
     }
 
-    return report(0, ERROR_SUCCESS, "The staged zlib DLL passed the version and round-trip checks.");
+    return report(0, ERROR_SUCCESS, loaded_version, "The staged zlib DLL passed the version and round-trip checks.");
 }
 
 int wmain(int argc, wchar_t **argv)
 {
     if (argc != 2 || !is_absolute_path(argv[1])) {
-        return report(2, ERROR_INVALID_PARAMETER, "Supply the absolute path to the staged zlib DLL.");
+        return report(2, ERROR_INVALID_PARAMETER, NULL, "Supply the absolute path to the staged zlib DLL.");
     }
 
     const DWORD attributes = GetFileAttributesW(argv[1]);
     if (attributes == INVALID_FILE_ATTRIBUTES) {
-        return report(2, GetLastError(), "The staged zlib DLL is inaccessible.");
+        return report(2, GetLastError(), NULL, "The staged zlib DLL is inaccessible.");
     }
     if (attributes & FILE_ATTRIBUTE_DIRECTORY) {
-        return report(2, ERROR_INVALID_PARAMETER, "The staged zlib DLL path is a directory.");
+        return report(2, ERROR_INVALID_PARAMETER, NULL, "The staged zlib DLL path is a directory.");
     }
 
     SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
     HMODULE module = LoadLibraryExW(argv[1], NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!module) {
-        return report(1, GetLastError(), "Windows could not load the staged zlib DLL.");
+        return report(1, GetLastError(), NULL, "Windows could not load the staged zlib DLL.");
     }
 
     const int result = check_round_trip(module);

@@ -24,14 +24,29 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Test DLL evidence and probe handling
+        shell: powershell
+        run: |
+          ./tests/Test-ZlibVersionEvidence.ps1
+          ./tests/Test-ZlibImportLibrary.ps1
+          ./tests/Test-ZlibProbeResults.ps1
+
       - name: Build and test zlib
         shell: pwsh
         run: |
           $outputRoot = Join-Path $env:GITHUB_WORKSPACE 'artifacts/zlib verification'
           $distribution = ./scripts/Build-Zlib.ps1 -Target '${{ matrix.target }}' -OutputRoot $outputRoot
-          Get-Content -LiteralPath (Join-Path $distribution 'build-report.json') -Raw
-          $probePath = ./scripts/Build-ZlibDllProbe.ps1 -Target '${{ matrix.target }}' `
-            -Distribution $distribution -OutputRoot (Join-Path $outputRoot 'probes')
+          $json = Get-Content -LiteralPath (Join-Path $distribution 'build-report.json') -Raw
+          Write-Output $json
+          $report = $json | ConvertFrom-Json
+          $version = $report.dll.version
+          if ($version.zlibVersion -cne $report.source.version -or $version.headerVersion -cne $report.source.version -or
+              $version.fixedFileVersion.Count -ne 4 -or
+              ($version.fixedFileVersion -join '.') -cne ($version.fixedProductVersion -join '.') -or
+              $report.importLibrary.peMachine -cne $report.dll.peMachine -or $report.importLibrary.dllName -cne 'libz.dll') {
+            throw 'The serialized build report is missing matching DLL and import library evidence.'
+          }
+          $probePath = Join-Path (Split-Path -Parent $distribution) 'probes/${{ matrix.target }}/zlib-dll-probe.exe'
           "ZLIB_DISTRIBUTION=$([IO.Path]::GetRelativePath($env:GITHUB_WORKSPACE, $distribution))" >> $env:GITHUB_ENV
           "ZLIB_DLL_PROBE=$([IO.Path]::GetRelativePath($env:GITHUB_WORKSPACE, $probePath))" >> $env:GITHUB_ENV
 
