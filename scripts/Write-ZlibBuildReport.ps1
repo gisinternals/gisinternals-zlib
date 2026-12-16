@@ -11,34 +11,8 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-function Get-PeMachine {
-    param([string] $Path)
-
-    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($Path))
-    try {
-        $stream = $reader.BaseStream
-        if ($stream.Length -lt 64 -or $reader.ReadUInt16() -ne 0x5A4D) {
-            throw "Invalid DOS header in $Path."
-        }
-        $stream.Position = 0x3C
-        $offset = $reader.ReadUInt32()
-        if ($offset -lt 64 -or $offset -gt ($stream.Length - 24)) {
-            throw "Invalid PE header offset in $Path."
-        }
-        $stream.Position = $offset
-        if ($reader.ReadUInt32() -ne 0x00004550) {
-            throw "Invalid PE signature in $Path."
-        }
-        $machine = $reader.ReadUInt16()
-        $stream.Position = $offset + 22
-        if (-not ($reader.ReadUInt16() -band 0x2000)) {
-            throw "The PE image is not a DLL. $Path"
-        }
-        return $machine
-    } finally {
-        $reader.Dispose()
-    }
-}
+. (Join-Path $PSScriptRoot 'ZlibSdkArchive.ps1')
+. (Join-Path $PSScriptRoot 'ZlibSdkReport.ps1')
 
 $expectedPlatform = 'x64'
 $expectedMachine = 0x8664
@@ -96,7 +70,7 @@ $stagedDlls = @(Get-ChildItem -LiteralPath $InstallDirectory -Recurse -File -Fil
 if ($stagedDlls.Count -ne 1 -or $stagedDlls[0].FullName -ne $dll) {
     throw 'The build must stage bin/libz.dll as the only DLL.'
 }
-$machine = Get-PeMachine -Path $dll
+$machine = & (Join-Path $PSScriptRoot 'Get-ZlibDllMachine.ps1') -Path $dll
 if ($machine -ne $expectedMachine) {
     throw ('Expected {0} for {1}. libz.dll has PE machine 0x{2:X4}.' -f $machineName, $Target, $machine)
 }
@@ -126,17 +100,21 @@ $probeJson = & (Join-Path $PSScriptRoot 'Invoke-ZlibDllProbe.ps1') -Target $Targ
     -Distribution $InstallDirectory -ProbePath $ProbePath -ExpectedRuntime Present -ExpectedVersion $Source.version
 $version['zlibVersion'] = (ConvertFrom-Json -InputObject $probeJson).version
 
-$files = @(foreach ($path in @('bin/libz.dll', 'lib/libz.lib', 'include/zlib.h', 'include/zconf.h', 'LICENSE.zlib')) {
-    $hash = Get-FileHash -LiteralPath (Join-Path $InstallDirectory $path) -Algorithm SHA256
-    [ordered]@{
-        path = $path
-        sha256 = $hash.Hash.ToLowerInvariant()
-    }
-})
+$recipeCommit = & git -C (Split-Path -Parent $PSScriptRoot) rev-parse --verify HEAD
+if ($LASTEXITCODE -ne 0 -or $recipeCommit -cnotmatch '\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z') {
+    throw 'Build from a Git checkout to record the recipe commit.'
+}
+$recipeFormat = if ($recipeCommit.Length -eq 64) { 'sha256' } else { 'sha1' }
+$identity = Get-ZlibSdkIdentity -Target $Target
+$Source | Add-Member -NotePropertyName objectFormat -NotePropertyValue 'sha1' -Force
+$files = @(Get-ZlibSdkFiles -Root $InstallDirectory)
 
 $report = [ordered]@{
     schemaVersion = 1
     source = $Source
+    recipe = [ordered]@{ commit = $recipeCommit; objectFormat = $recipeFormat }
+    revision = $identity.revision
+    profile = $identity.profile
     target = $Target
     configuration = 'Release'
     linkage = 'shared'

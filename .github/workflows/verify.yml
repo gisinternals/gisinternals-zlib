@@ -24,12 +24,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Test DLL evidence and probe handling
+      - name: Test DLL evidence, probe handling and SDK fixtures
         shell: powershell
         run: |
           ./tests/Test-ZlibVersionEvidence.ps1
           ./tests/Test-ZlibImportLibrary.ps1
           ./tests/Test-ZlibProbeResults.ps1
+          ./tests/Test-ZlibSdkArchive.ps1
+          ./tests/Test-ZlibSdkPackage.ps1
 
       - name: Build and test zlib
         shell: pwsh
@@ -50,13 +52,33 @@ jobs:
           "ZLIB_DISTRIBUTION=$([IO.Path]::GetRelativePath($env:GITHUB_WORKSPACE, $distribution))" >> $env:GITHUB_ENV
           "ZLIB_DLL_PROBE=$([IO.Path]::GetRelativePath($env:GITHUB_WORKSPACE, $probePath))" >> $env:GITHUB_ENV
 
-      - name: Verify zlib DLL with the shared runtime
+      - name: Package twice and verify a relocated SDK
         shell: pwsh
         run: |
-          ./scripts/Test-ZlibDllProbe.ps1 -Target '${{ matrix.target }}' -Distribution $env:ZLIB_DISTRIBUTION `
+          $target = '${{ matrix.target }}'
+          $stage = Join-Path $env:GITHUB_WORKSPACE $env:ZLIB_DISTRIBUTION
+          $zip = ./scripts/New-ZlibSdk.ps1 -Distribution $stage -Target $target
+          $repeat = ./scripts/New-ZlibSdk.ps1 -Distribution $stage -Target $target -OutputRoot ./artifacts/repeat
+          $digest = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($digest -ine (Get-FileHash -LiteralPath $repeat -Algorithm SHA256).Hash) {
+            throw 'Repacking the same staged input changed the archive digest.'
+          }
+          Write-Host "Verified repeat packaging of $(Split-Path -Leaf $zip) (SHA-256 $digest)."
+          # Hide the original install before any consumer or loader checks.
+          Move-Item -LiteralPath $stage -Destination "$stage.hidden"
+          $sdk = ./scripts/Expand-ZlibSdk.ps1 -Path $zip -Sha256 $digest -Target $target `
+            -Destination "./artifacts/relocated SDK/$target"
+          Get-Content -LiteralPath (Join-Path $sdk 'build-report.json') -Raw
+          ./tests/Test-ZlibSdkConsumer.ps1 -SdkRoot $sdk -Target $target
+          "ZLIB_SDK=$([IO.Path]::GetRelativePath($env:GITHUB_WORKSPACE, $sdk))" >> $env:GITHUB_ENV
+
+      - name: Verify SDK DLL with the shared runtime
+        shell: pwsh
+        run: |
+          ./scripts/Test-ZlibDllProbe.ps1 -Target '${{ matrix.target }}' -Distribution $env:ZLIB_SDK `
             -ProbePath $env:ZLIB_DLL_PROBE -ExpectedRuntime Present
 
-      - name: Verify zlib DLL without the shared runtime
+      - name: Verify SDK DLL without the shared runtime
         shell: pwsh
         run: |
           $image = 'mcr.microsoft.com/windows/servercore:ltsc2022'
@@ -68,6 +90,6 @@ jobs:
           docker run --rm --pull=never --isolation=process --mount $mount $image `
             powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
             -File C:\zlib-check\scripts\Test-ZlibDllProbe.ps1 -Target '${{ matrix.target }}' `
-            -Distribution "C:\zlib-check\$env:ZLIB_DISTRIBUTION" `
+            -Distribution "C:\zlib-check\$env:ZLIB_SDK" `
             -ProbePath "C:\zlib-check\$env:ZLIB_DLL_PROBE" -ExpectedRuntime Missing
           exit $LASTEXITCODE

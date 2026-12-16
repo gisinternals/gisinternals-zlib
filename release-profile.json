@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "revision": 1,
+  "profile": "msvc-v143-md-shared",
+  "targets": ["win-x86", "win-x64"]
+}
