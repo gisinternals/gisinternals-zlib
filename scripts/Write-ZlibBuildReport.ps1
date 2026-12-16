@@ -151,6 +151,13 @@ $report = [ordered]@{
     }
     files = $files
 }
+if ($env:GITHUB_ACTIONS -ceq 'true') {
+    $report.build = [ordered]@{
+        repository = $env:GITHUB_REPOSITORY
+        runId = [long]$env:GITHUB_RUN_ID
+        attempt = [int]$env:GITHUB_RUN_ATTEMPT
+    }
+}
 
 $reportPath = Join-Path $InstallDirectory 'build-report.json'
 $json = $report | ConvertTo-Json -Depth 10

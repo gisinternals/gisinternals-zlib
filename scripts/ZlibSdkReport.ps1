@@ -113,6 +113,17 @@ function Get-ZlibSdkReport {
         runtime = $Report.runtime | Select-Object requiredMinimum, vc14Imports, ucrtImports
         files = $files
     }
+    if ($Report.PSObject.Properties['build']) {
+        $build = $Report.build
+        if ($build -isnot [pscustomobject] -or $build.repository -isnot [string] -or
+            $build.repository -cnotmatch '\A[A-Za-z0-9_-]+/[A-Za-z0-9._-]+\z' -or
+            ($build.runId -isnot [long] -and $build.runId -isnot [int]) -or $build.runId -lt 1 -or
+            ($build.attempt -isnot [long] -and $build.attempt -isnot [int]) -or
+            $build.attempt -lt 1 -or $build.attempt -gt [int]::MaxValue) {
+            throw 'Invalid GitHub Actions build identity in the SDK report.'
+        }
+        $public.build = $build | Select-Object repository, runId, attempt
+    }
     $json = $public | ConvertTo-Json -Depth 10 -Compress
     # The CRT switch is the sole public value that starts with a slash.
     if ($json.Replace('"/MD"', '""') -match '\\\\|"[A-Za-z]:/|"/') {
