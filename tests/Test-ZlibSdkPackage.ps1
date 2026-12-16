@@ -55,6 +55,7 @@ try {
         $fixed = [int[]]($version.Split('.') + @(0, 0))[0..3]
         $report = @{
             schemaVersion = 1; source = $source; target = $target; files = $files
+            revision = $release.revision; profile = $release.profile
             diagnosticRoot = '/private-tools/build'
             recipe = @{ commit = 'a' * 64; objectFormat = 'sha256' }
             configuration = 'Release'; linkage = 'shared'; crtLinkage = '/MD'
@@ -112,6 +113,10 @@ try {
 
     $invalid = Join-Path $root 'invalid'
     Assert-Rejected 'does not match win-x86' 'win-x86' $invalid
+    $report.revision++
+    [IO.File]::WriteAllText($reportPath, ($report | ConvertTo-Json -Depth 10))
+    Assert-Rejected 'SDK report mismatch' $target $invalid
+    $report.revision = $release.revision
     $report.crtLinkage = '/MT'
     [IO.File]::WriteAllText($reportPath, ($report | ConvertTo-Json -Depth 10))
     Assert-Rejected 'does not match win-x64' $target $invalid

@@ -105,6 +105,7 @@ if ($LASTEXITCODE -ne 0 -or $recipeCommit -cnotmatch '\A(?:[0-9a-f]{40}|[0-9a-f]
     throw 'Build from a Git checkout to record the recipe commit.'
 }
 $recipeFormat = if ($recipeCommit.Length -eq 64) { 'sha256' } else { 'sha1' }
+$identity = Get-ZlibSdkIdentity -Target $Target
 $Source | Add-Member -NotePropertyName objectFormat -NotePropertyValue 'sha1' -Force
 $files = @(Get-ZlibSdkFiles -Root $InstallDirectory)
 
@@ -112,6 +113,8 @@ $report = [ordered]@{
     schemaVersion = 1
     source = $Source
     recipe = [ordered]@{ commit = $recipeCommit; objectFormat = $recipeFormat }
+    revision = $identity.revision
+    profile = $identity.profile
     target = $Target
     configuration = 'Release'
     linkage = 'shared'

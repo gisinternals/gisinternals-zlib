@@ -47,6 +47,9 @@ function Get-ZlibSdkReport {
     foreach ($key in @('schemaVersion', 'repository', 'commit', 'objectFormat', 'version', 'tag')) {
         if ($pin.$key -cne $Report.source.$key) { throw "Source lock mismatch for $key." }
     }
+    if ($Report.revision -ne $Identity.revision -or $Report.profile -cne $Identity.profile) {
+        throw 'SDK report mismatch. Rebuild with the current release profile and revision.'
+    }
     $recipe = $Report.recipe
     if (-not (($recipe.objectFormat -ceq 'sha256' -and $recipe.commit -cmatch '\A[0-9a-f]{64}\z') -or
                ($recipe.objectFormat -ceq 'sha1' -and $recipe.commit -cmatch '\A[0-9a-f]{40}\z'))) {
