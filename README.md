@@ -5,7 +5,7 @@ MSVC build recipes for zlib on Windows x86 and x64.
 
 The recipe builds the upstream zlib 1.4 shared library in Release mode with MSVC v143 and the dynamic C runtime (`/MD`). The [source lock](zlib-source.json) pins the upstream tag and commit. The build checks that commit before configuring CMake.
 
-Use Windows with Git, CMake 3.21 or later, and Visual Studio 2022 C++ tools for the target architectures. Open Windows PowerShell 5.1 or PowerShell 7 from the repository root.
+Use a Git checkout on Windows with Git, CMake 3.21 or later, and Visual Studio 2022 C++ tools for the target architectures. Open Windows PowerShell 5.1 or PowerShell 7 from the repository root.
 
 ```powershell
 .\scripts\Build-Zlib.ps1
@@ -28,6 +28,34 @@ For zlib 1.4, both version strings must be `1.4` and both numeric versions must 
 
 [GitHub Actions](.github/workflows/verify.yml) runs the same command for both targets and prints the build reports in the job logs.
 
+## Windows SDK archives
+
+Build both targets and package each staged distribution. The commands return local ZIP paths under the build run's `sdk` directory. Packaging with Windows PowerShell requires .NET Framework 4.7.2 or newer.
+
+```powershell
+$distributions = ./scripts/Build-Zlib.ps1
+$archives = foreach ($distribution in $distributions) {
+    $target = Split-Path -Leaf $distribution
+    ./scripts/New-ZlibSdk.ps1 -Distribution $distribution -Target $target
+}
+$archives | ForEach-Object { Get-FileHash -LiteralPath $_ -Algorithm SHA256 }
+```
+
+The [source lock](zlib-source.json) supplies the upstream version. The [release profile](release-profile.json) supplies the independent packaging revision and build profile. For example, the first x64 archive is `gisinternals-zlib-1.4-r1-win-x64-msvc-v143-md-shared.zip`. Repacking the same input with the same tools produces identical ZIP bytes. Use `-OutputRoot` to choose a fresh destination. Existing archives are preserved.
+
+The SDK prefix contains `bin/libz.dll`, `lib/libz.lib`, two headers, four CMake package files, `LICENSE.zlib` and `build-report.json`. The report records nine payload sizes and SHA-256 digests, the source and recipe commits with their Git object formats, the build profile, tool versions and DLL evidence. Compiler and linker paths, probes and Microsoft runtime binaries stay outside the archive.
+
+To check a local x64 build, extract into a new directory and run a clean CMake consumer. For an archive obtained elsewhere, supply the independently reviewed SHA-256 digest before running any code.
+
+```powershell
+$zip = $archives | Where-Object { $_ -like '*-win-x64-*.zip' }
+$hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+$sdk = ./scripts/Expand-ZlibSdk.ps1 -Path $zip -Sha256 $hash -Target win-x64 -Destination './artifacts/relocated SDK/win-x64'
+./tests/Test-ZlibSdkConsumer.ps1 -SdkRoot $sdk -Target win-x64
+```
+
+The extractor checks the ZIP name, digest and exact entry list before writing any files. It verifies the report and payload before exposing the new directory. CI hides the original installation, finds only the SDK's shared CMake component and links `ZLIB::ZLIB`. The test checks the loaded DLL path, hash, version and compression round trip. It also checks that a missing import library and an incompatible architecture fail. CI leaves the ZIPs on the temporary runners.
+
 ## DLL loading checks
 
 The Release `/MT` probe starts with its own statically linked CRT. It opens the staged `libz.dll` by absolute path, checks the version, and compares the original data with the result of a compression and decompression round trip. The build keeps the probe outside the distribution. To repeat the check, use the same executable.
@@ -38,7 +66,7 @@ $probe = Join-Path (Split-Path -Parent $distribution) 'probes/win-x64/zlib-dll-p
 .\scripts\Test-ZlibDllProbe.ps1 -Target win-x64 -Distribution $distribution -ProbePath $probe -ExpectedRuntime Present
 ```
 
-CI checks both targets on the Windows runner and repeats the load in the cached Windows Server Core container. The container check requires the probe to start and report Win32 error `126` while loading the same staged DLL. This error indicates a missing module. Identifying that module requires separate evidence. Both outcomes are recorded as JSON in the workflow logs.
+CI checks the extracted SDK DLL on the Windows runner and repeats the load in the cached Windows Server Core container. The container check requires the probe to start and report Win32 error `126` while loading the same DLL. This error indicates a missing module. Identifying that module requires separate evidence. Both outcomes are recorded as JSON in the workflow logs.
 
 The fixture tests run without Visual Studio or a Windows runtime. Use PowerShell from the repository root.
 
@@ -46,6 +74,8 @@ The fixture tests run without Visual Studio or a Windows runtime. Use PowerShell
 ./tests/Test-ZlibVersionEvidence.ps1
 ./tests/Test-ZlibImportLibrary.ps1
 ./tests/Test-ZlibProbeResults.ps1
+./tests/Test-ZlibSdkArchive.ps1
+./tests/Test-ZlibSdkPackage.ps1
 ```
 
 ## Development
