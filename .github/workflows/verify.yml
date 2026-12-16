@@ -39,90 +39,15 @@ jobs:
           $tool = ./scripts/Get-CycloneDxValidator.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'cyclonedx')
           "CYCLONEDX_VALIDATOR=$tool" >> $env:GITHUB_ENV
 
-      - name: Test SBOM and release verification with both fixture targets
+      - name: Test SBOM, candidate and release verification with both fixture targets
         if: matrix.target == 'win-x64'
         shell: pwsh
         run: |
           ./tests/Test-ZlibSbom.ps1 -ValidatorPath $env:CYCLONEDX_VALIDATOR
           ./tests/Test-ZlibRelease.ps1 -ValidatorPath $env:CYCLONEDX_VALIDATOR
+          ./tests/Test-ZlibCandidate.ps1 -ValidatorPath $env:CYCLONEDX_VALIDATOR
 
-      - name: Build and test zlib
-        shell: pwsh
-        run: |
-          $outputRoot = Join-Path $env:GITHUB_WORKSPACE 'artifacts/zlib verification'
-          $distribution = ./scripts/Build-Zlib.ps1 -Target '${{ matrix.target }}' -OutputRoot $outputRoot
-          $json = Get-Content -LiteralPath (Join-Path $distribution 'build-report.json') -Raw
-          Write-Output $json
-          $report = $json | ConvertFrom-Json
-          $version = $report.dll.version
-          if ($version.zlibVersion -cne $report.source.version -or $version.headerVersion -cne $report.source.version -or
-              $version.fixedFileVersion.Count -ne 4 -or
-              ($version.fixedFileVersion -join '.') -cne ($version.fixedProductVersion -join '.') -or
-              $report.importLibrary.peMachine -cne $report.dll.peMachine -or $report.importLibrary.dllName -cne 'libz.dll') {
-            throw 'The serialized build report is missing matching DLL and import library evidence.'
-          }
-          $probePath = Join-Path (Split-Path -Parent $distribution) 'probes/${{ matrix.target }}/zlib-dll-probe.exe'
-          "ZLIB_DISTRIBUTION=$([IO.Path]::GetRelativePath($env:GITHUB_WORKSPACE, $distribution))" >> $env:GITHUB_ENV
-          "ZLIB_DLL_PROBE=$([IO.Path]::GetRelativePath($env:GITHUB_WORKSPACE, $probePath))" >> $env:GITHUB_ENV
-
-      - name: Package twice and verify a relocated SDK
-        shell: pwsh
-        run: |
-          $target = '${{ matrix.target }}'
-          $stage = Join-Path $env:GITHUB_WORKSPACE $env:ZLIB_DISTRIBUTION
-          $zip = ./scripts/New-ZlibSdk.ps1 -Distribution $stage -Target $target
-          $repeat = ./scripts/New-ZlibSdk.ps1 -Distribution $stage -Target $target -OutputRoot ./artifacts/repeat
-          $digest = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($digest -ine (Get-FileHash -LiteralPath $repeat -Algorithm SHA256).Hash) {
-            throw 'Repacking the same staged input changed the archive digest.'
-          }
-          Write-Host "Verified repeat packaging of $(Split-Path -Leaf $zip) (SHA-256 $digest)."
-          # Hide the original install before any consumer or loader checks.
-          Move-Item -LiteralPath $stage -Destination "$stage.hidden"
-          $sdk = ./scripts/Expand-ZlibSdk.ps1 -Path $zip -Sha256 $digest -Target $target `
-            -Destination "./artifacts/relocated SDK/$target"
-          Get-Content -LiteralPath (Join-Path $sdk 'build-report.json') -Raw
-          ./tests/Test-ZlibSdkConsumer.ps1 -SdkRoot $sdk -Target $target
-          "ZLIB_SDK=$([IO.Path]::GetRelativePath($env:GITHUB_WORKSPACE, $sdk))" >> $env:GITHUB_ENV
-          "ZLIB_ZIP=$zip" >> $env:GITHUB_ENV
-          "ZLIB_ZIP_SHA256=$digest" >> $env:GITHUB_ENV
-
-      - name: Generate and verify the detached CycloneDX SBOM
-        shell: pwsh
-        run: |
-          $pins = @{
-            Archive = $env:ZLIB_ZIP
-            ArchiveSha256 = $env:ZLIB_ZIP_SHA256
-            Target = '${{ matrix.target }}'
-            RecipeCommit = $env:GITHUB_SHA
-            RunId = $env:GITHUB_RUN_ID
-            RunAttempt = $env:GITHUB_RUN_ATTEMPT
-            ValidatorPath = $env:CYCLONEDX_VALIDATOR
-          }
-          $sbom = ./scripts/New-ZlibSbom.ps1 @pins
-          $hash = (Get-FileHash -LiteralPath $sbom -Algorithm SHA256).Hash
-          $result = ./scripts/Test-ZlibSbom.ps1 @pins -Sbom $sbom -SbomSha256 $hash
-          Write-Host "Verified CycloneDX 1.7 document $(Split-Path -Leaf $sbom)"
-          $result | ConvertTo-Json -Compress
-
-      - name: Verify SDK DLL with the shared runtime
-        shell: pwsh
-        run: |
-          ./scripts/Test-ZlibDllProbe.ps1 -Target '${{ matrix.target }}' -Distribution $env:ZLIB_SDK `
-            -ProbePath $env:ZLIB_DLL_PROBE -ExpectedRuntime Present
-
-      - name: Verify SDK DLL without the shared runtime
-        shell: pwsh
-        run: |
-          $image = 'mcr.microsoft.com/windows/servercore:ltsc2022'
-          $mount = "type=bind,source=$env:GITHUB_WORKSPACE,target=C:\zlib-check,readonly"
-          docker image inspect --format 'Server Core {{.Id}} ({{.OsVersion}})' $image
-          if ($LASTEXITCODE -ne 0) {
-            throw 'Could not inspect the cached Windows Server Core image.'
-          }
-          docker run --rm --pull=never --isolation=process --mount $mount $image `
-            powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
-            -File C:\zlib-check\scripts\Test-ZlibDllProbe.ps1 -Target '${{ matrix.target }}' `
-            -Distribution "C:\zlib-check\$env:ZLIB_SDK" `
-            -ProbePath "C:\zlib-check\$env:ZLIB_DLL_PROBE" -ExpectedRuntime Missing
-          exit $LASTEXITCODE
+      - name: Build and verify the Windows SDK
+        uses: ./.github/actions/verify-sdk
+        with:
+          target: ${{ matrix.target }}

@@ -1,0 +1,154 @@
+name: Verify Windows zlib SDK
+description: Build, relocate and probe one Windows SDK and verify its detached CycloneDX SBOM.
+inputs:
+  target:
+    description: Windows target (win-x86 or win-x64)
+    required: true
+outputs:
+  evidence:
+    description: JSON with the verified files, SHA-256 digests and both probe results
+    value: ${{ steps.missing.outputs.evidence }}
+
+runs:
+  using: composite
+  steps:
+    - name: Build and test zlib
+      id: build
+      shell: pwsh
+      env:
+        TARGET: ${{ inputs.target }}
+      run: |
+        $outputRoot = Join-Path $env:GITHUB_WORKSPACE 'artifacts/zlib verification'
+        $distribution = ./scripts/Build-Zlib.ps1 -Target $env:TARGET -OutputRoot $outputRoot
+        $json = Get-Content -LiteralPath (Join-Path $distribution 'build-report.json') -Raw
+        Write-Output $json
+        $report = $json | ConvertFrom-Json
+        $version = $report.dll.version
+        if ($version.zlibVersion -cne $report.source.version -or $version.headerVersion -cne $report.source.version -or
+            $version.fixedFileVersion.Count -ne 4 -or
+            ($version.fixedFileVersion -join '.') -cne ($version.fixedProductVersion -join '.') -or
+            $report.importLibrary.peMachine -cne $report.dll.peMachine -or $report.importLibrary.dllName -cne 'libz.dll') {
+          throw 'The serialized build report is missing matching DLL and import library evidence.'
+        }
+        $probe = Join-Path (Split-Path -Parent $distribution) "probes/$env:TARGET/zlib-dll-probe.exe"
+        "distribution=$distribution" >> $env:GITHUB_OUTPUT
+        "probe=$([IO.Path]::GetRelativePath($env:GITHUB_WORKSPACE, $probe))" >> $env:GITHUB_OUTPUT
+
+    - name: Package twice and verify a relocated SDK
+      id: package
+      shell: pwsh
+      env:
+        TARGET: ${{ inputs.target }}
+        STAGE: ${{ steps.build.outputs.distribution }}
+      run: |
+        $target = $env:TARGET
+        $stage = $env:STAGE
+        $zip = ./scripts/New-ZlibSdk.ps1 -Distribution $stage -Target $target
+        $repeat = ./scripts/New-ZlibSdk.ps1 -Distribution $stage -Target $target -OutputRoot ./artifacts/repeat
+        $digest = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($digest -ine (Get-FileHash -LiteralPath $repeat -Algorithm SHA256).Hash) {
+          throw 'Repacking the same staged input changed the archive digest.'
+        }
+        Write-Host "Verified repeat packaging of $(Split-Path -Leaf $zip) (SHA-256 $digest)."
+        # Hide the original install before any consumer or loader checks.
+        Move-Item -LiteralPath $stage -Destination "$stage.hidden"
+        $sdk = ./scripts/Expand-ZlibSdk.ps1 -Path $zip -Sha256 $digest -Target $target `
+          -Destination "./artifacts/relocated SDK/$target"
+        Get-Content -LiteralPath (Join-Path $sdk 'build-report.json') -Raw
+        ./tests/Test-ZlibSdkConsumer.ps1 -SdkRoot $sdk -Target $target
+        "sdk=$([IO.Path]::GetRelativePath($env:GITHUB_WORKSPACE, $sdk))" >> $env:GITHUB_OUTPUT
+        "archive=$zip" >> $env:GITHUB_OUTPUT
+        "sha256=$digest" >> $env:GITHUB_OUTPUT
+
+    - name: Generate and verify the detached CycloneDX SBOM
+      id: sbom
+      shell: pwsh
+      env:
+        TARGET: ${{ inputs.target }}
+        ARCHIVE: ${{ steps.package.outputs.archive }}
+        ARCHIVE_SHA256: ${{ steps.package.outputs.sha256 }}
+      run: |
+        $pins = @{
+          Archive = $env:ARCHIVE
+          ArchiveSha256 = $env:ARCHIVE_SHA256
+          Target = $env:TARGET
+          RecipeCommit = $env:GITHUB_SHA
+          RunId = $env:GITHUB_RUN_ID
+          RunAttempt = $env:GITHUB_RUN_ATTEMPT
+          ValidatorPath = $env:CYCLONEDX_VALIDATOR
+        }
+        $sbom = ./scripts/New-ZlibSbom.ps1 @pins
+        $hash = (Get-FileHash -LiteralPath $sbom -Algorithm SHA256).Hash
+        $result = ./scripts/Test-ZlibSbom.ps1 @pins -Sbom $sbom -SbomSha256 $hash
+        Write-Host "Verified CycloneDX 1.7 document $(Split-Path -Leaf $sbom)"
+        $result | ConvertTo-Json -Compress
+        "path=$sbom" >> $env:GITHUB_OUTPUT
+        "sha256=$($result.sbomSha256)" >> $env:GITHUB_OUTPUT
+
+    - name: Verify SDK DLL with the shared runtime
+      id: present
+      shell: pwsh
+      env:
+        TARGET: ${{ inputs.target }}
+        SDK: ${{ steps.package.outputs.sdk }}
+        PROBE: ${{ steps.build.outputs.probe }}
+      run: |
+        $json = ./scripts/Test-ZlibDllProbe.ps1 -Target $env:TARGET -Distribution $env:SDK `
+          -ProbePath $env:PROBE -ExpectedRuntime Present
+        Write-Output $json
+        $present = $json | ConvertFrom-Json
+        "status=$($present.status)" >> $env:GITHUB_OUTPUT
+
+    - name: Verify SDK DLL without the shared runtime
+      id: missing
+      shell: pwsh
+      env:
+        TARGET: ${{ inputs.target }}
+        SDK: ${{ steps.package.outputs.sdk }}
+        PROBE: ${{ steps.build.outputs.probe }}
+        ARCHIVE: ${{ steps.package.outputs.archive }}
+        ARCHIVE_SHA256: ${{ steps.package.outputs.sha256 }}
+        SBOM: ${{ steps.sbom.outputs.path }}
+        SBOM_SHA256: ${{ steps.sbom.outputs.sha256 }}
+        PRESENT: ${{ steps.present.outputs.status }}
+      run: |
+        $image = 'mcr.microsoft.com/windows/servercore:ltsc2022'
+        $mount = "type=bind,source=$env:GITHUB_WORKSPACE,target=C:\zlib-check,readonly"
+        # Some hosted runners are still starting Docker. Only poll the daemon.
+        $PSNativeCommandUseErrorActionPreference = $false
+        for ($attempt = 1; $attempt -le 10; $attempt++) {
+          docker version --format '{{.Server.Version}}'
+          if ($LASTEXITCODE -eq 0) { break }
+          if ($attempt -eq 10) { throw 'Docker did not become ready.' }
+          Start-Sleep -Seconds 5
+        }
+        docker image inspect --format 'Server Core {{.Id}} ({{.OsVersion}})' $image
+        if ($LASTEXITCODE -ne 0) {
+          throw 'Could not inspect the cached Windows Server Core image.'
+        }
+        $json = docker run --rm --pull=never --isolation=process --mount $mount $image `
+          powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass `
+          -File C:\zlib-check\scripts\Test-ZlibDllProbe.ps1 -Target $env:TARGET `
+          -Distribution "C:\zlib-check\$env:SDK" `
+          -ProbePath "C:\zlib-check\$env:PROBE" -ExpectedRuntime Missing
+        Write-Output $json
+        if ($LASTEXITCODE -ne 0) { throw "Server Core DLL probe failed with exit code $LASTEXITCODE." }
+        $missing = $json | ConvertFrom-Json
+        if ($env:PRESENT -cne 'Passed' -or $missing.status -cne 'LoadFailed' -or $missing.win32Error -ne 126) {
+          throw 'Expected both verified DLL probe outcomes.'
+        }
+        if ((Get-FileHash -LiteralPath $env:ARCHIVE -Algorithm SHA256).Hash -ine $env:ARCHIVE_SHA256 -or
+            (Get-FileHash -LiteralPath $env:SBOM -Algorithm SHA256).Hash -ine $env:SBOM_SHA256) {
+          throw 'The verified SDK archive or SBOM changed during the DLL checks.'
+        }
+        $evidence = [ordered]@{
+          target = $env:TARGET
+          archive = $env:ARCHIVE
+          archiveSha256 = $env:ARCHIVE_SHA256
+          sbom = $env:SBOM
+          sbomSha256 = $env:SBOM_SHA256
+          present = $env:PRESENT
+          missing = $missing.status
+          missingError = $missing.win32Error
+        }
+        "evidence=$($evidence | ConvertTo-Json -Compress)" >> $env:GITHUB_OUTPUT
