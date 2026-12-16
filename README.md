@@ -56,6 +56,45 @@ $sdk = ./scripts/Expand-ZlibSdk.ps1 -Path $zip -Sha256 $hash -Target win-x64 -De
 
 The extractor checks the ZIP name, digest and exact entry list before writing any files. It verifies the report and payload before exposing the new directory. CI hides the original installation, finds only the SDK's shared CMake component and links `ZLIB::ZLIB`. The test checks the loaded DLL path, hash, version and compression round trip. It also checks that a missing import library and an incompatible architecture fail. CI leaves the ZIPs on the temporary runners.
 
+## CycloneDX SBOMs
+
+Use PowerShell 7.4 or newer for SBOM and release verification. The first command below downloads the [CycloneDX CLI](https://github.com/CycloneDX/cyclonedx-cli/releases/tag/v0.33.1) for the host and checks its [pinned SHA-256 digest](cyclonedx-cli.json). Subsequent verification works offline and rechecks the executable before every use.
+
+Run this example on the two local archives created above, from the same recipe commit. Each `.cdx.json` is written next to its ZIP. Existing documents are preserved.
+
+```powershell
+$validator = ./scripts/Get-CycloneDxValidator.ps1 -OutputDirectory ./artifacts/tools
+$commit = git rev-parse --verify HEAD
+foreach ($zip in $archives) {
+    $target = if ((Split-Path -Leaf $zip) -like '*-win-x86-*') { 'win-x86' } else { 'win-x64' }
+    $pins = @{
+        Target = $target
+        Archive = $zip
+        ArchiveSha256 = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+        RecipeCommit = $commit
+        ValidatorPath = $validator
+    }
+    $sbom = ./scripts/New-ZlibSbom.ps1 @pins
+    $hash = (Get-FileHash -LiteralPath $sbom -Algorithm SHA256).Hash
+    ./scripts/Test-ZlibSbom.ps1 @pins -Sbom $sbom -SbomSha256 $hash
+}
+```
+
+The [CycloneDX 1.7 JSON](https://cyclonedx.org/docs/1.7/json/) document identifies the ZIP, the built zlib library and all ten files, including the public report. Each direct DLL import appears as an external dependency without an inferred version. The dependency graph links the SDK to zlib and zlib to its imports. File entries describe the contents of the archive.
+
+The verifier independently extracts the pinned ZIP and compares the document with the expected components, hashes, license, build metadata and dependency edges. It checks the array order produced by this recipe. Each new document has its own UUID and UTC timestamp. For an Actions build, supply both `-RunId` and `-RunAttempt` to generation and verification. These must match the run and attempt recorded in the ZIP at build time. Local builds omit both.
+
+### Release integrity
+
+For downloaded assets, obtain the expected digest independently. The [release verifier](scripts/Test-ZlibRelease.ps1) takes `-Directory`, `-ReleaseSha256` and `-ValidatorPath`. Supply a directory containing exactly the two ZIPs, two SBOMs, `release.json` and `SHA256SUMS`. It checks the reviewed index digest, both target identities and file sizes, the build run and attempt, both SBOMs and the DLL digests. The five checksum lines use lowercase SHA-256, two spaces, a basename and LF, sorted by basename.
+
+The [release test](tests/Test-ZlibRelease.ps1) creates a synthetic index and checksums in a temporary directory. These tests establish file integrity only. Runtime qualification and release approval remain separate.
+
+```powershell
+./tests/Test-ZlibSbom.ps1 -ValidatorPath $validator
+./tests/Test-ZlibRelease.ps1 -ValidatorPath $validator
+```
+
 ## DLL loading checks
 
 The Release `/MT` probe starts with its own statically linked CRT. It opens the staged `libz.dll` by absolute path, checks the version, and compares the original data with the result of a compression and decompression round trip. The build keeps the probe outside the distribution. To repeat the check, use the same executable.

@@ -33,6 +33,19 @@ jobs:
           ./tests/Test-ZlibSdkArchive.ps1
           ./tests/Test-ZlibSdkPackage.ps1
 
+      - name: Get the pinned CycloneDX validator
+        shell: pwsh
+        run: |
+          $tool = ./scripts/Get-CycloneDxValidator.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'cyclonedx')
+          "CYCLONEDX_VALIDATOR=$tool" >> $env:GITHUB_ENV
+
+      - name: Test SBOM and release verification with both fixture targets
+        if: matrix.target == 'win-x64'
+        shell: pwsh
+        run: |
+          ./tests/Test-ZlibSbom.ps1 -ValidatorPath $env:CYCLONEDX_VALIDATOR
+          ./tests/Test-ZlibRelease.ps1 -ValidatorPath $env:CYCLONEDX_VALIDATOR
+
       - name: Build and test zlib
         shell: pwsh
         run: |
@@ -71,6 +84,26 @@ jobs:
           Get-Content -LiteralPath (Join-Path $sdk 'build-report.json') -Raw
           ./tests/Test-ZlibSdkConsumer.ps1 -SdkRoot $sdk -Target $target
           "ZLIB_SDK=$([IO.Path]::GetRelativePath($env:GITHUB_WORKSPACE, $sdk))" >> $env:GITHUB_ENV
+          "ZLIB_ZIP=$zip" >> $env:GITHUB_ENV
+          "ZLIB_ZIP_SHA256=$digest" >> $env:GITHUB_ENV
+
+      - name: Generate and verify the detached CycloneDX SBOM
+        shell: pwsh
+        run: |
+          $pins = @{
+            Archive = $env:ZLIB_ZIP
+            ArchiveSha256 = $env:ZLIB_ZIP_SHA256
+            Target = '${{ matrix.target }}'
+            RecipeCommit = $env:GITHUB_SHA
+            RunId = $env:GITHUB_RUN_ID
+            RunAttempt = $env:GITHUB_RUN_ATTEMPT
+            ValidatorPath = $env:CYCLONEDX_VALIDATOR
+          }
+          $sbom = ./scripts/New-ZlibSbom.ps1 @pins
+          $hash = (Get-FileHash -LiteralPath $sbom -Algorithm SHA256).Hash
+          $result = ./scripts/Test-ZlibSbom.ps1 @pins -Sbom $sbom -SbomSha256 $hash
+          Write-Host "Verified CycloneDX 1.7 document $(Split-Path -Leaf $sbom)"
+          $result | ConvertTo-Json -Compress
 
       - name: Verify SDK DLL with the shared runtime
         shell: pwsh

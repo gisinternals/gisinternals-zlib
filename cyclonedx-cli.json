@@ -1,0 +1,12 @@
+{
+  "version": "0.33.1",
+  "sha256": {
+    "cyclonedx-win-x64.exe": "9b360974c41a5d612eb026fb5e3bb1fa28e08865f7a4f915665b8bc94bd3bc31",
+    "cyclonedx-win-x86.exe": "a9fee1f946b4d6b200b898ce16715274444e88a7b6ab5ebff4fd1aa2ec6eaeb5",
+    "cyclonedx-win-arm64.exe": "49e169fe8dd579e16dc5d31b32cb5c832cebbd1e6d4d317df9d363985fb907a2",
+    "cyclonedx-osx-x64": "0ea92306fc7d7c30ed112a7463781a200585a3bf1cdaf77229181c5aabd1d4b6",
+    "cyclonedx-osx-arm64": "750c148780154833f6401f9067d08c5a4c31567b6ee3c26c062c3a95c62d741c",
+    "cyclonedx-linux-x64": "bfc8b2538da86fe239bc53658bbb63c1c8c510a293c1e6891aa5bea5d3c58746",
+    "cyclonedx-linux-arm64": "b2e9fdf9665ef49868a2ec012171c6e785dcd69745bc5869e53e4f4bfb096a5f"
+  }
+}

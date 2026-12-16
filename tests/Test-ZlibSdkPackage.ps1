@@ -7,7 +7,6 @@ $repo = Split-Path -Parent $PSScriptRoot
 $pack = Join-Path $repo 'scripts/New-ZlibSdk.ps1'
 $expand = Join-Path $repo 'scripts/Expand-ZlibSdk.ps1'
 $source = Get-Content -LiteralPath (Join-Path $repo 'zlib-source.json') -Raw | ConvertFrom-Json
-$source | Add-Member -NotePropertyName objectFormat -NotePropertyValue 'sha1'
 $release = Get-Content -LiteralPath (Join-Path $repo 'release-profile.json') -Raw | ConvertFrom-Json
 $root = Join-Path ([IO.Path]::GetTempPath()) ('sdk fixture ' + [guid]::NewGuid().ToString('N'))
 $paths = @(
@@ -40,45 +39,12 @@ function Assert-ExpansionRejected([string] $Reason, [string] $Path, [string] $Sh
 
 try {
     foreach ($target in @('win-x86', 'win-x64')) {
+        $zip = & (Join-Path $PSScriptRoot 'New-ZlibSdkFixture.ps1') -Root $root -Target $target
         $stage = Join-Path $root $target
-        $machine = if ($target -eq 'win-x86') { 'I386' } else { 'AMD64' }
-        # The files are inert markers. Only the packaging and integrity checks run here.
-        $files = foreach ($path in $paths) {
-            $file = Join-Path $stage $path
-            [void][IO.Directory]::CreateDirectory((Split-Path -Parent $file))
-            [IO.File]::WriteAllText($file, "fixture $target $path")
-            @{ path = $path; sizeBytes = (Get-Item -LiteralPath $file).Length
-               sha256 = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() }
-        }
-        [IO.File]::WriteAllText((Join-Path $stage 'probe.exe'), 'unrelated build output')
-        $version = $source.version
-        $fixed = [int[]]($version.Split('.') + @(0, 0))[0..3]
-        $report = @{
-            schemaVersion = 1; source = $source; target = $target; files = $files
-            revision = $release.revision; profile = $release.profile
-            diagnosticRoot = '/private-tools/build'
-            recipe = @{ commit = 'a' * 64; objectFormat = 'sha256' }
-            configuration = 'Release'; linkage = 'shared'; crtLinkage = '/MD'
-            toolchain = @{
-                compiler = @{ path = 'C:\private-tools\cl.exe'; version = '19.44.35230.0' }
-                linker = @{ path = 'C:\private-tools\link.exe'; version = '14.44.35230.0' }
-                platformToolset = 'v143'; vcToolsVersion = '14.44.35207'
-                windowsSdk = '10.0.26100.0'; cmakeVersion = '3.31.6'
-            }
-            dll = @{
-                path = 'bin/libz.dll'; peMachine = $machine; imports = @('ucrtbase.dll', 'vcruntime140.dll')
-                version = @{
-                    headerVersion = $version; zlibVersion = $version; fileVersion = $version; productVersion = $version
-                    fixedFileVersion = $fixed; fixedProductVersion = $fixed; originalFilename = 'libz.dll'; isDebug = $false
-                }
-            }
-            importLibrary = @{ path = 'lib/libz.lib'; peMachine = $machine; dllName = 'libz.dll' }
-            runtime = @{ requiredMinimum = $null; vc14Imports = @('vcruntime140.dll'); ucrtImports = @('ucrtbase.dll') }
-        }
         $reportPath = Join-Path $stage 'build-report.json'
-        [IO.File]::WriteAllText($reportPath, ($report | ConvertTo-Json -Depth 10))
+        $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
         $out = Join-Path $root 'packages'
-        $zip = & $pack -Distribution $stage -Target $target -OutputRoot $out
+        $version = $source.version
         $name = "gisinternals-zlib-$version-r$($release.revision)-$target-$($release.profile).zip"
         if ($zip -isnot [string] -or $zip -cne (Join-Path $out $name)) { throw "Expected $name." }
         $again = & $pack -Distribution $stage -Target $target -OutputRoot (Join-Path $root 'repeat')
