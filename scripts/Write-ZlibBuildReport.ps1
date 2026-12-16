@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)] [pscustomobject] $Source,
     [Parameter(Mandatory)] [ValidateSet('win-x86', 'win-x64')] [string] $Target,
     [Parameter(Mandatory)] [string] $BuildDirectory,
-    [Parameter(Mandatory)] [string] $InstallDirectory
+    [Parameter(Mandatory)] [string] $InstallDirectory,
+    [Parameter(Mandatory)] [string] $ProbePath
 )
 
 Set-StrictMode -Version Latest
@@ -100,6 +101,12 @@ if ($machine -ne $expectedMachine) {
     throw ('Expected {0} for {1}. libz.dll has PE machine 0x{2:X4}.' -f $machineName, $Target, $machine)
 }
 
+$library = & (Join-Path $PSScriptRoot 'Get-ZlibImportLibrary.ps1') `
+    -Path (Join-Path $InstallDirectory 'lib/libz.lib') -ExpectedMachine $expectedMachine
+$version = & (Join-Path $PSScriptRoot 'Get-ZlibVersionEvidence.ps1') -SourceVersion $Source.version `
+    -HeaderPath (Join-Path $InstallDirectory 'include/zlib.h') `
+    -VersionInfo ([Diagnostics.FileVersionInfo]::GetVersionInfo($dll))
+
 $dump = & $dumpbin /NOLOGO /DEPENDENTS $dll
 if ($LASTEXITCODE -ne 0) {
     throw "DUMPBIN /DEPENDENTS failed for $Target with exit code $LASTEXITCODE. $($dump -join ' ')"
@@ -111,9 +118,13 @@ $imports = @($dump | ForEach-Object {
 } | Sort-Object -Unique)
 $vc14Imports = @($imports | Where-Object { $_ -match '^(vcruntime|msvcp|concrt|vcomp)140(?:_[a-z0-9_]+)?\.dll$' })
 $ucrtImports = @($imports | Where-Object { $_ -match '^(ucrtbase|api-ms-win-crt-[a-z0-9-]+)\.dll$' })
-if ($vc14Imports.Count + $ucrtImports.Count -eq 0) {
-    throw "No VC14 or UCRT imports were found in libz.dll. $($dump -join ' ')"
+if ($vc14Imports.Count -eq 0 -or $ucrtImports.Count -eq 0) {
+    throw "Expected both VC14 and UCRT imports in libz.dll. $($dump -join ' ')"
 }
+
+$probeJson = & (Join-Path $PSScriptRoot 'Invoke-ZlibDllProbe.ps1') -Target $Target `
+    -Distribution $InstallDirectory -ProbePath $ProbePath -ExpectedRuntime Present -ExpectedVersion $Source.version
+$version['zlibVersion'] = (ConvertFrom-Json -InputObject $probeJson).version
 
 $files = @(foreach ($path in @('bin/libz.dll', 'lib/libz.lib', 'include/zlib.h', 'include/zconf.h', 'LICENSE.zlib')) {
     $hash = Get-FileHash -LiteralPath (Join-Path $InstallDirectory $path) -Algorithm SHA256
@@ -147,7 +158,13 @@ $report = [ordered]@{
     dll = [ordered]@{
         path = 'bin/libz.dll'
         peMachine = $machineName
+        version = $version
         imports = $imports
+    }
+    importLibrary = [ordered]@{
+        path = 'lib/libz.lib'
+        peMachine = $library.peMachine
+        dllName = $library.dllName
     }
     runtime = [ordered]@{
         requiredMinimum = $null

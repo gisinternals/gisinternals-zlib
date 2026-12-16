@@ -90,8 +90,16 @@ try {
         )
 
         Copy-Item -LiteralPath (Join-Path $sourceDirectory 'LICENSE') -Destination (Join-Path $installDirectory 'LICENSE.zlib')
+
+        # Build beside the main work tree to keep MSBuild's intermediate paths short.
+        $probe = & (Join-Path $PSScriptRoot 'Build-ZlibDllProbe.ps1') -Target $rid `
+            -Distribution $installDirectory -OutputRoot (Join-Path $outputBase '.probes')
+        $probeDirectory = Join-Path $stageDirectory "probes/$rid"
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $probeDirectory))
+        [IO.Directory]::Move((Split-Path -Parent $probe), $probeDirectory)
+        $probePath = Join-Path $probeDirectory (Split-Path -Leaf $probe)
         & (Join-Path $PSScriptRoot 'Write-ZlibBuildReport.ps1') -Source $sourcePin -Target $rid `
-            -BuildDirectory $buildDirectory -InstallDirectory $installDirectory | Out-Host
+            -BuildDirectory $buildDirectory -InstallDirectory $installDirectory -ProbePath $probePath | Out-Host
     }
 
     # Publish the entire set together after every requested target has passed.
