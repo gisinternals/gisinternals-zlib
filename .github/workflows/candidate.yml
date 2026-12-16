@@ -1,0 +1,132 @@
+name: Build Windows zlib SDK candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      recipe_commit:
+        description: Full reviewed commit ID at the tip of main
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      index_sha256: ${{ steps.index.outputs.sha256 }}
+    steps:
+      - name: Require the reviewed main commit before checkout
+        shell: pwsh
+        env:
+          REVIEWED_COMMIT: ${{ inputs.recipe_commit }}
+        run: |
+          if ($env:GITHUB_REPOSITORY -cne 'gisinternals/gisinternals-zlib' -or
+              $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REF -cne 'refs/heads/main' -or
+              $env:GITHUB_SHA -cne $env:REVIEWED_COMMIT) {
+            throw 'Select main and supply its full reviewed commit ID.'
+          }
+
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Confirm checkout and get the pinned CycloneDX validator
+        shell: pwsh
+        run: |
+          if ((git rev-parse --verify HEAD) -cne $env:GITHUB_SHA) { throw 'Recipe checkout mismatch.' }
+          $tool = ./scripts/Get-CycloneDxValidator.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'cyclonedx')
+          "CYCLONEDX_VALIDATOR=$tool" >> $env:GITHUB_ENV
+
+      - name: Build and verify win-x86
+        id: x86
+        uses: ./.github/actions/verify-sdk
+        with:
+          target: win-x86
+
+      - name: Build and verify win-x64
+        id: x64
+        uses: ./.github/actions/verify-sdk
+        with:
+          target: win-x64
+
+      - name: Bind both verified pairs to this run and attempt
+        id: index
+        shell: pwsh
+        env:
+          X86_EVIDENCE: ${{ steps.x86.outputs.evidence }}
+          X64_EVIDENCE: ${{ steps.x64.outputs.evidence }}
+        run: |
+          $pins = @{
+            RecipeCommit = $env:GITHUB_SHA
+            Repository = $env:GITHUB_REPOSITORY
+            Ref = $env:GITHUB_REF
+            EventName = $env:GITHUB_EVENT_NAME
+            RunId = $env:GITHUB_RUN_ID
+            RunAttempt = $env:GITHUB_RUN_ATTEMPT
+            ValidatorPath = $env:CYCLONEDX_VALIDATOR
+          }
+          $result = ./scripts/New-ZlibCandidate.ps1 @pins -Directory ./artifacts/candidate `
+            -Evidence @($env:X86_EVIDENCE, $env:X64_EVIDENCE)
+          $result | ConvertTo-Json -Depth 5
+          "sha256=$($result.candidateSha256)" >> $env:GITHUB_OUTPUT
+
+      - name: Upload the two ZIPs, two SBOMs and candidate.json
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gisinternals-zlib-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/candidate/
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  verify-download:
+    needs: build
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Require the original artifact and independently recorded digest
+        shell: pwsh
+        env:
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+          INDEX_SHA256: ${{ needs.build.outputs.index_sha256 }}
+        run: |
+          if ($env:ARTIFACT_ID -cnotmatch '\A[1-9][0-9]*\z' -or $env:INDEX_SHA256 -cnotmatch '\A[0-9a-f]{64}\z' -or
+              (git rev-parse --verify HEAD) -cne $env:GITHUB_SHA) { throw 'Missing or invalid candidate pins.' }
+
+      - name: Download the exact artifact into a fresh workspace
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: artifacts/download
+          merge-multiple: true
+          digest-mismatch: error
+
+      - name: Verify the downloaded candidate and record the consumer pins
+        shell: pwsh
+        env:
+          INDEX_SHA256: ${{ needs.build.outputs.index_sha256 }}
+        run: |
+          $tool = ./scripts/Get-CycloneDxValidator.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'cyclonedx')
+          $result = ./scripts/Test-ZlibCandidate.ps1 -Directory ./artifacts/download -ValidatorPath $tool `
+            -CandidateSha256 $env:INDEX_SHA256 -RecipeCommit $env:GITHUB_SHA `
+            -RunId $env:GITHUB_RUN_ID -RunAttempt $env:GITHUB_RUN_ATTEMPT
+          $result | ConvertTo-Json -Depth 5
+          @(
+            '## Verified Windows SDK candidate'
+            "- Run $env:GITHUB_RUN_ID, attempt $env:GITHUB_RUN_ATTEMPT"
+            "- Recipe commit ``$env:GITHUB_SHA``"
+            "- candidate.json SHA-256 ``$env:INDEX_SHA256``"
+            "- Verify before $($result.expiresAtUtc)"
+            foreach ($target in $result.targets.Keys) {
+              "- $target ZIP SHA-256 ``$($result.targets[$target].archiveSha256)``"
+            }
+          ) >> $env:GITHUB_STEP_SUMMARY

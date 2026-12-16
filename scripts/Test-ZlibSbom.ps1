@@ -55,6 +55,7 @@ if (-not [System.Text.Json.Nodes.JsonNode]::DeepEquals($actual, [System.Text.Jso
     archiveSha256 = $evidence.archiveSha256
     sbomSha256 = $SbomSha256.ToLowerInvariant()
     dllSha256 = $evidence.dllSha256
+    requiredMinimum = $evidence.report.runtime.requiredMinimum
     fileCount = $evidence.files.Count
     externalCount = $evidence.report.dll.imports.Count
 }

@@ -54,7 +54,7 @@ $sdk = ./scripts/Expand-ZlibSdk.ps1 -Path $zip -Sha256 $hash -Target win-x64 -De
 ./tests/Test-ZlibSdkConsumer.ps1 -SdkRoot $sdk -Target win-x64
 ```
 
-The extractor checks the ZIP name, digest and exact entry list before writing any files. It verifies the report and payload before exposing the new directory. CI hides the original installation, finds only the SDK's shared CMake component and links `ZLIB::ZLIB`. The test checks the loaded DLL path, hash, version and compression round trip. It also checks that a missing import library and an incompatible architecture fail. CI leaves the ZIPs on the temporary runners.
+The extractor checks the ZIP name, digest and exact entry list before writing any files. It verifies the report and payload before exposing the new directory. CI hides the original installation, finds only the SDK's shared CMake component and links `ZLIB::ZLIB`. The test checks the loaded DLL path, hash, version and compression round trip. It also checks that a missing import library and an incompatible architecture fail. Pull request and push builds leave their ZIPs on the temporary runners.
 
 ## CycloneDX SBOMs
 
@@ -84,7 +84,40 @@ The [CycloneDX 1.7 JSON](https://cyclonedx.org/docs/1.7/json/) document identifi
 
 The verifier independently extracts the pinned ZIP and compares the document with the expected components, hashes, license, build metadata and dependency edges. It checks the array order produced by this recipe. Each new document has its own UUID and UTC timestamp. For an Actions build, supply both `-RunId` and `-RunAttempt` to generation and verification. These must match the run and attempt recorded in the ZIP at build time. Local builds omit both.
 
-### Release integrity
+## Temporary Windows SDK candidates
+
+The [manual workflow](.github/workflows/candidate.yml) builds each target once using the [same checks as CI](.github/actions/verify-sdk/action.yml). After both succeed, it uploads a single Actions artifact for 14 days. A fresh job downloads that artifact by ID and verifies it against the original index digest, recipe commit, run ID and attempt. The workflow has read-only repository access. It creates no tag or release.
+
+To start a candidate, check out the reviewed commit at the tip of `main` and run the following command with an authenticated GitHub CLI.
+
+```powershell
+$commit = git rev-parse --verify HEAD
+gh workflow run candidate.yml --ref main -f "recipe_commit=$commit"
+```
+
+Use only a successful **Build Windows zlib SDK candidate** run in `gisinternals/gisinternals-zlib` on `main`. If a job needs a retry, rerun **all jobs** so both targets and the clean download share one attempt. Copy the run ID, attempt, full recipe commit and **candidate.json SHA-256** from the successful verification summary. GitHub also displays a separate digest for the outer transport archive.
+
+From a checkout of that recipe, use PowerShell 7.4 or newer to download and verify the five files. Supply the pins from the summary independently of the downloaded files.
+
+```powershell
+$run = [long](Read-Host 'Run ID')
+$attempt = [int](Read-Host 'Run attempt')
+$commit = Read-Host 'Reviewed recipe commit'
+$hash = Read-Host 'candidate.json SHA-256'
+if ((git rev-parse --verify HEAD) -cne $commit) { throw 'Check out the reviewed recipe first.' }
+$dir = "./artifacts/candidates/$run-$attempt"
+if (Test-Path -LiteralPath $dir) { throw 'Choose a fresh download directory.' }
+gh run download $run --repo gisinternals/gisinternals-zlib --name "gisinternals-zlib-candidate-$run-$attempt" --dir $dir
+if ($LASTEXITCODE) { throw 'Candidate download failed.' }
+$validator = ./scripts/Get-CycloneDxValidator.ps1 -OutputDirectory ./artifacts/tools
+$verified = ./scripts/Test-ZlibCandidate.ps1 -Directory $dir -CandidateSha256 $hash `
+    -RecipeCommit $commit -RunId $run -RunAttempt $attempt -ValidatorPath $validator
+$verified.targets | ConvertTo-Json -Depth 5
+```
+
+The version 1 index binds both ZIPs and detached SBOMs to their sizes, SHA-256 digests, DLL digests, source and recipe commits, build profile and probe outcomes. The verifier checks the exact file set, expiry, embedded build identities and SBOMs without executing the downloaded binaries. For downstream tests, pin the index digest and record the selected target's ZIP and DLL digests. The unresolved VC14 minimum stays `null`. These candidates are for integration tests only.
+
+## Release integrity
 
 For downloaded assets, obtain the expected digest independently. The [release verifier](scripts/Test-ZlibRelease.ps1) takes `-Directory`, `-ReleaseSha256` and `-ValidatorPath`. Supply a directory containing exactly the two ZIPs, two SBOMs, `release.json` and `SHA256SUMS`. It checks the reviewed index digest, both target identities and file sizes, the build run and attempt, both SBOMs and the DLL digests. The five checksum lines use lowercase SHA-256, two spaces, a basename and LF, sorted by basename.
 
@@ -92,6 +125,7 @@ The [release test](tests/Test-ZlibRelease.ps1) creates a synthetic index and che
 
 ```powershell
 ./tests/Test-ZlibSbom.ps1 -ValidatorPath $validator
+./tests/Test-ZlibCandidate.ps1 -ValidatorPath $validator
 ./tests/Test-ZlibRelease.ps1 -ValidatorPath $validator
 ```
 
